@@ -60,6 +60,7 @@ public final class SetupActivity extends Activity {
     private boolean inBrowser;
     private boolean shown, waitingAccess;
     private boolean chinese;
+    private boolean indonesian;
     private DumpScanner.Result found;  // the game files of the game folder, once scanned
 
     private LinearLayout body, buttons;
@@ -68,7 +69,9 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ShaderPack.init(this);
         chinese = SettingsMenu.usesChinese(this);
+        indonesian = SettingsMenu.languageIndex(this) == 2;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -132,7 +135,7 @@ public final class SetupActivity extends Activity {
     // ---- the pages ------------------------------------------------------------------------------------------------------
 
     private String tr(String english, String simplifiedChinese) {
-        return chinese ? simplifiedChinese : english;
+        return chinese ? simplifiedChinese : indonesian ? Indo.get(english) : english;
     }
 
     private void showPermission() {
@@ -182,7 +185,7 @@ public final class SetupActivity extends Activity {
             tr("└─ DLC (optional)", "└─ DLC（可选）"),
             tr("     <title ID>/romfs", "     <标题 ID>/romfs"),
         }, 0, 1, 4, 7));
-        LinearLayout right = column(cols, tr("GAME VERSION " + Game.VERSION, "游戏版本 " + Game.VERSION));
+        LinearLayout right = column(cols, tr((indonesian ? "VERSI GAME " : "GAME VERSION ") + Game.VERSION, "游戏版本 " + Game.VERSION));
         right.addView(notes(tr("Use the ExeFS from this update and the base RomFS with the update applied.\n\n"
                         + "Setup searches the folder you choose and its subfolders. Keep each DLC’s title ID in its folder name.\n\n"
                         + "Next, choose a writable folder for saves and settings.",
@@ -458,6 +461,13 @@ public final class SetupActivity extends Activity {
                 }
                 prefs.edit().putBoolean(migration, true).apply();
             }
+            // The loose natives folder (LooseNatives: FirstNatives' job), before the patch slots are laid out: Switch
+            // files are a quick copy, PC ones a conversion when they changed, on a thread with a dialog that says how far
+            if (!loosePicked && LooseNatives.source(data) != null || !loosePicked && hasLooseMods(data)) {
+                syncLoose(data);
+                return;
+            }
+            loosePicked = false;
             try {
                 ModFiles.prepareForLaunch(data);
             } catch (IOException e) {
@@ -467,6 +477,66 @@ public final class SetupActivity extends Activity {
                 return;
             }
         }
+        // The first time (and until it's made or skipped): the shader pack from the game files, with a progress bar,
+        // before the game starts (ShaderPackDialog); "Skip" starts the game without it (the shaders it uses are kept as
+        // it plays)
+        if (data != null && ShaderPackBuilder.wanted(data)) {
+            ShaderPackDialog.show(this, data, chinese, true, said -> launchGame());
+            return;
+        }
+        launchGame();
+    }
+
+    private boolean loosePicked;  // (the loose natives done for this start: startGame goes on past them)
+
+    private static boolean hasLooseMods(File data) {
+        File mods = ModFiles.modsDir(data);
+        for (String n : new String[] {LooseNatives.SWITCH_MOD, LooseNatives.PC_MOD})
+            if (new File(mods, n).isDirectory()) return true;
+        return false;
+    }
+
+    private void syncLoose(File data) {
+        TextView text = new TextView(this);
+        text.setPadding(48, 32, 48, 32);
+        text.setText(tr("Loose natives folder…", "散装 natives 文件夹…"));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(tr("Getting the natives folder ready", "正在准备 natives 文件夹"))
+                .setView(text).setCancelable(false).create();
+        dialog.show();
+        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+        final boolean[] running = {true};
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!running[0]) return;
+                String now = ModFiles.progress;
+                int at = ModFiles.percent;
+                if (now != null) text.setText((at >= 0 ? at + " %  " : "") + now);
+                ui.postDelayed(this, 300);
+            }
+        });
+        new Thread(() -> {
+            String said;
+            try {
+                said = LooseNatives.sync(data);
+            } catch (IOException | RuntimeException e) {
+                said = "Loose natives: " + e.getMessage();
+            } finally {
+                ModFiles.done();
+            }
+            final String msg = said;
+            runOnUiThread(() -> {
+                running[0] = false;
+                dialog.dismiss();
+                if (msg != null) android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
+                loosePicked = true;
+                startGame();
+            });
+        }, "LooseNatives").start();
+    }
+
+    private void launchGame() {
+        if (isFinishing()) return;
         startActivity(new Intent(this, GameActivity.class));
         overridePendingTransition(0, 0);
         finish();
@@ -541,11 +611,12 @@ public final class SetupActivity extends Activity {
             language.setBackground(states(BRONZE, LIT, 1, 6));
             language.setOnClickListener(v -> new AlertDialog.Builder(this)
                     .setTitle("Language / 语言")
-                    .setSingleChoiceItems(SettingsMenu.LANGUAGES, chinese ? 1 : 0, (dialog, choice) -> {
+                    .setSingleChoiceItems(SettingsMenu.LANGUAGES, SettingsMenu.languageIndex(this), (dialog, choice) -> {
                         dialog.dismiss();
-                        if (chinese == (choice == 1)) return;
+                        if (SettingsMenu.languageIndex(this) == choice) return;
                         chinese = choice == 1;
-                        SettingsMenu.setChinese(this, chinese);
+                        indonesian = choice == 2;
+                        SettingsMenu.setLanguage(this, choice);
                         redraw.run();
                     }).show());
             heading.addView(language);
